@@ -1384,6 +1384,7 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
             intermediate_size = request.intermediate_size,
             tag = request.tag,
             name = text(request.name),
+            file = source_path(request),
             hr = format_args!("{:#010x}", hr as u32),
             "dstorage: request failed: {why}"
         );
@@ -1516,6 +1517,36 @@ fn load_bcpack_tables() -> Result<Tables, String> {
     let dir = BCPACK_DIR.get().ok_or("no folder set for the test tables")?;
     let bytes = std::fs::read(dir.join("tables.bin")).map_err(|e| e.to_string())?;
     Tables::parse(&bytes).map_err(|e| e.to_string())
+}
+
+/// The host path of a request's file, for the failure warning ("memory" for a
+/// memory source), so that a bad stream can be traced to the file it is in.
+fn source_path(request: &Request) -> String {
+    use std::os::windows::io::AsRawHandle;
+    if request.options & MEMORY_SOURCE != 0 {
+        return "memory".into();
+    }
+    if request.source.is_null() {
+        return String::new();
+    }
+    // SAFETY: a file object we created; the title keeps it open.
+    let files = &unsafe { &*request.source.cast::<Instance<File>>() }
+        .state
+        .files;
+    let mut buf = [0u16; 1024];
+    // SAFETY: a valid open handle and a buffer of the length passed.
+    let n = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW(
+            files.first.as_raw_handle() as _,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            0,
+        )
+    } as usize;
+    if n == 0 || n > buf.len() {
+        return "?".into();
+    }
+    String::from_utf16_lossy(&buf[..n])
 }
 
 /// A compressed request's source: borrowed from memory, or read from the
